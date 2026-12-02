@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include "logctl.h"
 
-static bool s_on = true;
+static bool s_on = false;
 
 void logctl_init(void)
 {
-    s_on = true;
+    s_on = false;      /* 默认定时日志关闭；需要时 log on */
 }
 
 void logctl_set(bool on)

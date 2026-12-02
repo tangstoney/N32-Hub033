@@ -1,9 +1,9 @@
 /**
  * @file    app_user_config.h
- * @brief   BLE 应用配置（从 master_slave_relay 裁剪）
+ * @brief   BLE 应用配置（APR 规范 v1.0，调试 PID debug0）
  *
- * M1 目标：手机侧 peripheral，广播 N32-Hub，服务 0xFFE0/FFE1/FFE2。
- * 原型不做配对/加密；栈内日志全部关闭，控制台继续用 USART1。
+ * 广播名 APR-debug0-e9c25a；GATT 0xFFF0/FFF1/FFF2。
+ * 调试身份见《通用协议框架》2.3；正式 PID/tail6 后续替换。
  */
 #ifndef __APP_USER_CONFIG_H__
 #define __APP_USER_CONFIG_H__
@@ -14,8 +14,9 @@ extern "C" {
 
 #include "ns_adv_data_def.h"
 
-/* Device name */
-#define CUSTOM_DEVICE_NAME                  "N32-Hub"
+/* Device name: APR-<product_id>-<tail6>，tail6 = device_id 尾 3 字节 hex。
+ * 调试身份 e5d2...c25a -> APR-debug0-e9c25a。名称保持 17 字符。 */
+#define CUSTOM_DEVICE_NAME                  "APR-debug0-e9c25a"
 
 /* adv config */
 #define CUSTOM_ADV_FAST_INTERVAL            160
@@ -23,14 +24,19 @@ extern "C" {
 #define CUSTOM_ADV_FAST_DURATION            30
 #define CUSTOM_ADV_SLOW_DURATION            0
 
-/* adv data: service UUID 0xFFE0 + complete name（flags 由 ns_adv 自己加） */
+/* adv data: service UUID 0xFFF0 + complete name + 0xFFF4 state
+ * flags(3 字节) 由 ns_adv 加；本串 28 字节，合计 31。 */
 #define CUSTOM_USER_ADVERTISE_DATA \
-            "\x03\x03\xE0\xFF" \
-            "\x08\x09N32-Hub"
+            "\x03\x03\xF0\xFF" \
+            "\x12\x09" CUSTOM_DEVICE_NAME \
+            "\x04\x16\xF4\xFF\x02"
 #define CUSTOM_USER_ADVERTISE_DATA_LEN      (sizeof(CUSTOM_USER_ADVERTISE_DATA)-1)
 
-/* scan response: manufacturer data（0x0A + type 0xFF + company 0xFFFF + "Nations"） */
-#define CUSTOM_USER_ADV_SCNRSP_DATA         "\x0a\xff\xff\xffNations"
+/* scan response: 0xFFF3 Service Data：protocol 0x10 / fw 0.2 / platform B=0x01 / 23 个 0 */
+#define CUSTOM_USER_ADV_SCNRSP_DATA \
+            "\x07\x16\xF3\xFF\x10\x00\x02\x01" \
+            "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" \
+            "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 #define CUSTOM_USER_ADV_SCNRSP_DATA_LEN     (sizeof(CUSTOM_USER_ADV_SCNRSP_DATA)-1)
 
 /* connection config */
@@ -43,7 +49,7 @@ extern "C" {
 /* 原型不配对、不加密（私有协议 v0.1） */
 /* #define CFG_APP_SEC */
 
-/* profiles: SDK 16-bit raw-data server, UUID 在 hub_app.c 里改成 0xFFE0/E1/E2 */
+/* profiles: SDK 16-bit raw-data server/client, UUID 在 hub_app.c 里改成 0xFFF0/F1/F2 */
 #define CFG_PRF_RDTSS_16BIT                 1
 #define CFG_PRF_RDTSC_16BIT                 0
 #define CFG_PRF_RDTSC                       0
@@ -73,7 +79,7 @@ extern "C" {
 #define NS_LOG_LPUART_ENABLE                0
 #define NS_TIMER_ENABLE                     1
 
-#define FIRMWARE_VERSION                    "0.1.0"
+#define FIRMWARE_VERSION                    "0.2.0"
 #define HARDWARE_VERSION                    "1.0.0"
 
 #ifdef __cplusplus

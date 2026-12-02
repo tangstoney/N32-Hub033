@@ -1,11 +1,11 @@
 /**
  * @file    hub_app.h
- * @brief   N32-Hub 私有 GATT 服务：0xFFE0 / FFE1(notify) / FFE2(write)
+ * @brief   APR 主服务：0xFFF0 / FFF1(notify) / FFF2(write)
  *
  * 底层复用 SDK 的 16-bit RDTSS（raw data transfer server），
  * 这里只负责：
- *   - 把服务/特征 UUID 改成私有值
- *   - 收到 FFE2 写入 -> hub_app_notify() 回显（M1）
+ *   - 把服务/特征 UUID 改成 APR 值
+ *   - 收到 FFF2 写入 -> apr_proto_rx()
  *   - 把 notify 使能状态记下来
  */
 #ifndef __HUB_APP_H__
@@ -18,9 +18,9 @@ extern "C" {
 #include <stdint.h>
 #include <stdbool.h>
 
-#define HUB_SVC_UUID          0xFFE0U
-#define HUB_CHAR_NOTIFY_UUID  0xFFE1U
-#define HUB_CHAR_WRITE_UUID   0xFFE2U
+#define HUB_SVC_UUID          0xFFF0U
+#define HUB_CHAR_NOTIFY_UUID  0xFFF1U
+#define HUB_CHAR_WRITE_UUID   0xFFF2U
 
 enum
 {
@@ -43,6 +43,8 @@ void hub_app_init(void);
 void hub_app_notify(const uint8_t *data, uint16_t length);
 
 bool hub_app_notify_enabled(void);
+/* 断开连接时清 CCCD 状态（下次连接要重新使能） */
+void hub_app_clear_notify(void);
 
 #ifdef __cplusplus
 }

@@ -17,6 +17,11 @@
 #include "tick.h"
 #include "alarm.h"
 #include "charger.h"
+#include "apr_proto.h"
+#include "rd91_dp.h"
+#include "hub_business.h"
+#include "fob_central.h"
+#include "ble_app.h"
 #include "logctl.h"
 #include "n32wb033.h"
 #include "n32wb033_usart.h"
@@ -68,6 +73,25 @@ void console_help(void)
     printf(" chg set <hex> <hex> - write one register\r\n");
     printf(" chg cur <mA>      - set charge current (nearest code)\r\n");
     printf(" chg in <mA>       - set input current limit\r\n");
+    printf(" apr                - APR state (debug0)\r\n");
+    printf(" apr cmd0           - print A6 packets for cmd0\r\n");
+    printf(" apr cmd2/cmd3      - print A6 packets for debug secret\r\n");
+    printf(" apr read           - print cmd4 read-all frame\r\n");
+    printf(" apr write arm 0|1  - print cmd5 write frame\r\n");
+    printf(" apr write alarm 1|2 - phone manual alarm / mute frame\r\n");
+    printf(" apr report         - send cmd6 current DP report\r\n");
+    printf(" apr evt panic|smoke|shock|tamper - send cmd6 event\r\n");
+    printf(" fob btn <1..5>     - 1 arm 2 disarm 3 alarm 4 mute 5 pair\r\n");
+    printf(" fob                - Fob/Smoke session rx/tx status\r\n");
+    printf(" auth <0|1>         - force auth_mode\r\n");
+    printf(" fog <0|1>          - fog_cmd\r\n");
+    printf(" impact             - simulate IMU impact\r\n");
+    printf(" pair               - open pairing window\r\n");
+    printf(" ble               - BLE adv/conn state\r\n");
+    printf(" dp                - dump all DP values\r\n");
+    printf(" dp set <name> <v> - simulate a DP value\r\n");
+
+
     printf(" log <on|off>      - async sensor/voice logs\r\n");
     printf("=========================================\r\n");
 }
@@ -345,6 +369,132 @@ static void cmd_charger(char *a1, char *a2, char *a3)
     printf("chg: unknown subcommand %s\r\n", a1);
 }
 
+static void cmd_dp(char *a1, char *a2, char *a3)
+{
+    if (a1 == NULL) {
+        rd91_dp_dump();
+        return;
+    }
+    if (strcmp(a1, "set") == 0 && a2 != NULL && a3 != NULL) {
+        int32_t v = (int32_t)atoi(a3);
+        if (rd91_dp_debug_set(a2, v)) {
+            printf("dp: %s=%ld\r\n", a2, (long)v);
+        } else {
+            printf("dp: unknown/RO %s\r\n", a2);
+        }
+    } else {
+        printf("dp / dp set <name> <value>\r\n");
+    }
+}
+
+static void cmd_ble(void)
+{
+    printf("ble: adv_mode=%d slave=%d master=%d mtu=%d link_state=%d target=%d\r\n",
+           ble_app_adv_mode(), ble_app_slave_num(), ble_app_master_num(),
+           ble_app_mtu(), ble_app_link_state(), ble_app_link_target());
+    printf("ble: fob=%d smoke=%d rssi=%d dist=%um near=%u\r\n",
+           fob_central_ready(FOB_KIND_FOB) ? 1 : 0,
+           fob_central_ready(FOB_KIND_SMOKE) ? 1 : 0,
+           (int)rd91_dp_rssi(), (unsigned)rd91_dp_distance_m(),
+           (unsigned)rd91_dp_near_cnt());
+}
+
+static void cmd_apr(char *a1, char *a2, char *a3)
+{
+    if (a1 == NULL) {
+        printf("apr: state=%s auth=%d product=debug0 fw=0.2.0 arm=%d link=0x%02X rx=%lu bad=%lu\r\n",
+               apr_proto_state_str(),
+               apr_proto_authed() ? 1 : 0,
+               rd91_dp_arm() ? 1 : 0,
+               rd91_dp_link(),
+               (unsigned long)apr_proto_rx_frames(),
+               (unsigned long)apr_proto_bad_frames());
+        return;
+    }
+
+    if (strcmp(a1, "cmd0") == 0) {
+        apr_print_cmd0();
+    } else if (strcmp(a1, "cmd2") == 0) {
+        apr_print_cmd2();
+    } else if (strcmp(a1, "cmd3") == 0) {
+        apr_print_cmd3();
+    } else if (strcmp(a1, "read") == 0) {
+        apr_print_read();
+    } else if (strcmp(a1, "write") == 0) {
+        if (a2 != NULL && strcmp(a2, "arm") == 0) {
+            apr_print_write_arm(arg_int(a3, 1) != 0);
+        } else if (a2 != NULL && strcmp(a2, "alarm") == 0) {
+            apr_print_write_alarm((uint8_t)arg_int(a3, 1));
+        } else {
+            printf("apr: write arm 0|1 | alarm 1|2\r\n");
+        }
+    } else if (strcmp(a1, "report") == 0) {
+        apr_proto_send_report();
+    } else if (strcmp(a1, "evt") == 0) {
+        uint8_t evt;
+        if (a2 == NULL) {
+            printf("apr evt panic|smoke|shock|tamper\r\n");
+            return;
+        }
+        if (strcmp(a2, "panic") == 0) {
+            evt = 1U;
+        } else if (strcmp(a2, "smoke") == 0) {
+            evt = 2U;
+        } else if (strcmp(a2, "shock") == 0) {
+            evt = 3U;
+        } else if (strcmp(a2, "tamper") == 0) {
+            evt = 4U;
+        } else {
+            printf("apr: unknown evt %s\r\n", a2);
+            return;
+        }
+        apr_proto_send_event(evt);
+        printf("apr: evt %s sent\r\n", a2);
+    } else {
+        printf("apr: unknown %s\r\n", a1);
+    }
+}
+
+static void cmd_fob(char *a1, char *a2)
+{
+    int n;
+
+    if (a1 == NULL) {
+        fob_central_dump();
+        return;
+    }
+    if (strcmp(a1, "btn") != 0) {
+        printf("fob | fob btn 1..5\r\n");
+        return;
+    }
+    n = arg_int(a2, 0);
+    if (n < 1 || n > 5) {
+        printf("fob btn 1..5\r\n");
+        return;
+    }
+    hub_business_fob_btn((uint8_t)n);
+}
+
+static void cmd_auth(char *a1)
+{
+    if (a1 == NULL) {
+        printf("auth: mode=%d\r\n", rd91_dp_auth() ? 1 : 0);
+        return;
+    }
+    hub_business_auth(arg_int(a1, 0) != 0);
+    apr_proto_send_report();
+}
+
+static void cmd_fog(char *a1)
+{
+    if (a1 == NULL) {
+        printf("fog: cmd=%d\r\n", rd91_dp_fog_cmd() ? 1 : 0);
+        return;
+    }
+    hub_business_fog(arg_int(a1, 0) != 0);
+    apr_proto_send_report();
+}
+
 static void cmd_log(char *a1)
 {
     if (a1 == NULL) {
@@ -431,6 +581,24 @@ void console_poll(void)
                     cmd_alarm(argv[1], argv[2]);
                 } else if (strcmp(cmd, "chg") == 0) {
                     cmd_charger(argv[1], argv[2], argv[3]);
+                } else if (strcmp(cmd, "apr") == 0) {
+                    cmd_apr(argv[1], argv[2], argv[3]);
+                } else if (strcmp(cmd, "ble") == 0) {
+                    cmd_ble();
+                } else if (strcmp(cmd, "dp") == 0) {
+                    cmd_dp(argv[1], argv[2], argv[3]);
+                } else if (strcmp(cmd, "fob") == 0) {
+                    cmd_fob(argv[1], argv[2]);
+                } else if (strcmp(cmd, "auth") == 0) {
+                    cmd_auth(argv[1]);
+                } else if (strcmp(cmd, "fog") == 0) {
+                    cmd_fog(argv[1]);
+                } else if (strcmp(cmd, "impact") == 0) {
+                    hub_business_impact(true);
+                    apr_proto_send_report();
+                    printf("biz: impact simulated\r\n");
+                } else if (strcmp(cmd, "pair") == 0) {
+                    hub_business_pair();
                 } else if (strcmp(cmd, "log") == 0) {
                     cmd_log(argv[1]);
                 } else {

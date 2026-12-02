@@ -35,6 +35,17 @@ bool alarm_is_armed(void);
 void alarm_set_smoke(bool on);
 void alarm_set_panic(bool on);
 
+/* 授权模式：手机/Fob 已连 -> 抑制雷达/烟感/impact 的自动触发；
+ * 手动 PANIC 不受影响 */
+void alarm_set_auth(bool on);
+bool alarm_is_auth(void);
+
+/* 静音：暂停报警音 60s，不改变 arm_state */
+void alarm_set_mute(bool on);
+
+/* IMU 砸车（自动触发源） */
+void alarm_on_impact(bool on);
+
 /* true = 当前正在循环播放报警音 */
 bool alarm_is_alarming(void);
 

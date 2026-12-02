@@ -20,6 +20,8 @@
 #include "rdtss_16bit_task.h"
 
 #include "hub_app.h"
+#include "apr_proto.h"
+#include "logctl.h"
 
 static const uint16_t hub_svc_uuid = HUB_SVC_UUID;
 
@@ -55,8 +57,8 @@ static void hub_on_write(const uint8_t *data, uint16_t length)
     }
     printf("\r\n");
 
-    /* M1：原样回显到 FFE1 */
-    hub_app_notify(data, length);
+    /* APR：FFE2 写入 -> A6/A5 -> 命令层 -> FFF1 应答 */
+    apr_proto_rx(data, length);
 }
 
 static int hub_write_ind_handler(ke_msg_id_t const msgid,
@@ -123,6 +125,8 @@ void hub_app_init(void)
     get_func.task_id          = TASK_ID_RDTSS_16BIT;
     get_func.prf_itf_get_func = rdtss_16bit_prf_itf_get;
     prf_get_itf_func_register(&get_func);
+
+    apr_proto_init();
 }
 
 void hub_app_add(void)
@@ -160,18 +164,20 @@ void hub_app_notify(const uint8_t *data, uint16_t length)
     if (length == 0U) {
         return;
     }
-
-    conidx = ns_ble_get_conidx_by_role(ROLE_SLAVE);
-    if (conidx == GAP_INVALID_CONIDX) {
-        conidx = app_env.conidx;
-    }
-    if (conidx == GAP_INVALID_CONIDX) {
-        printf("[ble] notify: no conn\r\n");
+    /* 没连接、或手机还没打开 FFF1 notify：不发 */
+    if (!s_ntf_enabled || ns_ble_slave_connection_num() == 0U) {
         return;
     }
 
-    printf("[ble] notify %u -> conidx %u\r\n",
-           (unsigned)length, (unsigned)conidx);
+    conidx = ns_ble_get_conidx_by_role(ROLE_SLAVE);
+    if (conidx == GAP_INVALID_CONIDX) {
+        return;
+    }
+
+    if (logctl_enabled()) {
+        printf("[ble] notify %u -> conidx %u\r\n",
+               (unsigned)length, (unsigned)conidx);
+    }
 
     req = KE_MSG_ALLOC_DYN(RDTSS_16BIT_VAL_NTF_REQ,
                            prf_get_task_from_id(TASK_ID_RDTSS_16BIT),
@@ -191,6 +197,11 @@ void hub_app_notify(const uint8_t *data, uint16_t length)
 bool hub_app_notify_enabled(void)
 {
     return s_ntf_enabled;
+}
+
+void hub_app_clear_notify(void)
+{
+    s_ntf_enabled = false;
 }
 
 #endif /* BLE_RDTSS_16BIT_SERVER */

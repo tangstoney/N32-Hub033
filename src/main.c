@@ -27,6 +27,7 @@
 #include "alarm.h"
 #include "charger.h"
 #include "ble_app.h"
+#include "hub_business.h"
 #include "logctl.h"
 #include "rwip.h"
 
@@ -64,6 +65,7 @@ int main(void)
     seg_lcd_init();
     alarm_init();     /* 业务层：雷达条件成立时循环报警 */
     ble_app_init();   /* BLE：N32-Hub + 0xFFE0/FFE1/FFE2 */
+    hub_business_init();
 
     printf("radar: PA2 EXTI(both edges), initial state %s\r\n",
            radar_is_present() ? "present" : "absent");
@@ -100,7 +102,9 @@ int main(void)
 
         console_poll();
         voice_poll();
-        rwip_schedule();   /* 处理 BLE 协议栈消息 */
+        rwip_schedule();
+        ble_app_poll();   /* 处理 BLE 协议栈消息 */
+        hub_business_poll();
 
         evt = radar_poll();
         alarm_on_radar_event(evt);

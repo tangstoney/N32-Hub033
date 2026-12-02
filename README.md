@@ -5,6 +5,33 @@
 > 编译：**GCC（N32Studio 自带 arm-none-eabi-gcc）**，不需要 Keil。
 > 引脚分配依据：`docs/033-单片bring-up-引脚与任务.md`。
 
+> **2026-12-02 现状**：默认构建已切到 `BOARD=hub`（真实 Hub 板），BLE 使用公司
+> APR 规范 `0xFFF0/FFF1/FFF2`，Hub 同时作为 central 连接 Fob + Smoke。
+> 下面第 1、4.1 节是早期 STB 单板 bring-up 记录（私有 `N32-Hub/FFE0`），
+> 当前进度和协议请看本节及 `docs/apr-debug.md`、`docs/fob-smoke-protocol.md`。
+
+---
+
+## 0. 当前实现进度（2026-12-02）
+
+| 功能 | 状态 | 进度 | 说明 |
+|---|---|---:|---|
+| Hub 板级 bring-up | ✅ | 90% | 原理图 IMB-WB033-CAR01-V1：六路电源、G452 BOOT0/NRST、灯、按键 |
+| 手机 BLE / APR | ✅ | 95% | `0xFFF0/F1/F2`、cmd0/2/3/4/5/6、A5/A6、MTU 247、debug0 身份 |
+| Fob + Smoke 双 central | ✅ | 85% | 自写 GATTC 两路会话，服务发现/订阅/APR 会话，已实测同时连接 |
+| 业务逻辑 | ✅ | 80% | auth_mode、5 按键、手动报警、静音、arm/fog 下发、fog_fault |
+| 近场统计 / RSSI 距离 | ✅ | 90% | ≤2m 设备计数，10s 限速上报；RSSI/距离 3s 上报 |
+| G452 片间 USART2 | 🚧 | 20% | 目前是 `ARM/FOG/ALARM/PAIR` 文本占位，协议待定 |
+| 雷达/烟感/impact 自动触发 | 🚧 | 10% | 等 G452 协议；auth 抑制框架已就绪 |
+| CW2217 电量计 | 🚧 | 60% | 驱动完成；实际挂在 G452 I2C1，WB033 只做台架验证 |
+| 手机 App | — | 0% | 不在本仓库；固件已提供 DP/协议 |
+| 量产（NVS/绑定/白名单/OTA/身份） | ⏳ | 0% | demo 跑通后再做 |
+
+- **按 demo 目标：约 85%** —— 手机 ↔ Hub ↔ Fob/Smoke 主链路、报警/放烟/授权都通了。
+- **按量产目标：约 35%** —— 还差 G452 真实事件、绑定/NVS、生产身份、OTA。
+
+---
+
 ---
 
 ## 1. 这一版覆盖了什么

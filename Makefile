@@ -1,15 +1,33 @@
-# rd91_hub033 - N32WB033 单片 bring-up 固件（GCC，无 Keil）
+# rd91_hub033 - N32WB033 Hub 固件（GCC，无 Keil）
 #
-# 覆盖：B01 点灯 / B02 串口 / B04 按键 / B06 雷达 / B07 语音 / B08 段码屏
-# IMU(QMI8A01z) 未到货：src/imu.c 只有探测桩，到货后填 I2C1 读写即可。
-# BLE(B03/B13) 用 _sdk/.../master_slave_relay/GCC 单独验证，合并是下一步。
+# BOARD=hub（默认）：真实 Hub 板 IMB-WB033-CAR01-V1
+#   BLE + 片间 USART2 + 电源使能 + 报警灯 + G452 BOOT0/NRST
+# BOARD=stb：N32WB033CEQ7_STB 评估板 bring-up（雷达/语音/段码屏/IMU/充电）
 #
-# 编译： make -j8
+# 编译： make -j8                    # Hub 板
+#        make BOARD=stb -j8          # 评估板旧固件
 # 发布： make release=y -j8
 # 清理： make clean
 
 TARGET    = rd91_hub033
 BUILD_DIR = build
+
+# hub = 真实 Hub 板；stb = 评估板
+BOARD ?= hub
+# 台架验证 CW2217（评估板 I2C1 PA1/PA0）时置 1；真实 Hub 板保持 0
+RD91_GAUGE_BENCH_WB033 ?= 0
+# APR 调试旁路：广播 state=0x02、cmd2/cmd3 接受调试码、不强制 cmd3
+RD91_APR_DEBUG ?= 1
+
+# Windows（PowerShell / Git Bash）没有 Unix 的 rm/mkdir，用 cmd 内置命令；
+# Linux/WSL/CI 用 rm/mkdir。
+ifeq ($(OS),Windows_NT)
+MKDIR = powershell -NoProfile -Command "New-Item -ItemType Directory -Force '$(BUILD_DIR)' | Out-Null"
+CLEAN = powershell -NoProfile -Command "Remove-Item -Recurse -Force '$(BUILD_DIR)' -ErrorAction SilentlyContinue; exit 0"
+else
+MKDIR = mkdir -p $(BUILD_DIR)
+CLEAN = rm -rf $(BUILD_DIR)
+endif
 
 SDK_ROOT ?= D:/Tangshi/Project/N32Demo/_sdk/NSING.N32WB033_Library.1.0.1
 
@@ -30,25 +48,44 @@ MCU = $(CPU) -mfloat-abi=soft
 DEFS  = -DN32WB033
 DEFS += -DUSE_STDPERIPH_DRIVER
 DEFS += -DUSE_BLE_ROM_API
+DEFS += -DRD91_GAUGE_BENCH_WB033=$(RD91_GAUGE_BENCH_WB033)
+DEFS += -DRD91_APR_DEBUG=$(RD91_APR_DEBUG)
 
 FW  = $(SDK_ROOT)/firmware
 BSP = $(SDK_ROOT)/projects/n32wb033_EVAL/bsp
 BLE_LIB = $(SDK_ROOT)/middlewares/Nationstech/ble_library
 
+ifeq ($(BOARD),stb)
 C_SOURCES  = src/main.c
 C_SOURCES += src/app/alarm.c
-C_SOURCES += src/services/tick.c
 C_SOURCES += src/services/console.c
-C_SOURCES += src/services/logctl.c
-C_SOURCES += src/services/retarget.c
 C_SOURCES += src/drivers/board.c
 C_SOURCES += src/drivers/radar.c
 C_SOURCES += src/drivers/voice.c
 C_SOURCES += src/drivers/seg_lcd.c
 C_SOURCES += src/drivers/imu.c
 C_SOURCES += src/drivers/charger.c
+DEFS += -DRD91_BOARD_STB
+else
+C_SOURCES  = src/main_hub.c
+C_SOURCES += src/drivers/board_hub.c
+C_SOURCES += src/drivers/hub_link.c
+C_SOURCES += src/drivers/cw2217.c
+C_SOURCES += src/services/console_hub.c
+DEFS += -DRD91_BOARD_HUB
+endif
+
+C_SOURCES += src/services/tick.c
+C_SOURCES += src/services/logctl.c
+C_SOURCES += src/app/hub_business.c
+C_SOURCES += src/services/retarget.c
+C_SOURCES += src/proto/proto_codec.c
+C_SOURCES += src/proto/apr_proto.c
+C_SOURCES += src/dp/dp_codec.c
+C_SOURCES += src/dp/rd91_dp.c
 C_SOURCES += src/ble/ble_app.c
 C_SOURCES += src/ble/hub/hub_app.c
+C_SOURCES += src/ble/fob/fob_central.c
 C_SOURCES += $(BSP)/src/log.c
 # 注意：不编译 bsp/src/delay.c —— 它把 SysTick 当一次性延时用（关中断），
 # 与 src/tick.c 的 1ms 节拍冲突。延时统一用 tick_delay_ms()/delay_us()。
@@ -72,7 +109,8 @@ C_SOURCES += $(BLE_LIB)/ns_library/timer/ns_timer.c
 C_SOURCES += $(BLE_LIB)/ns_library/ble/ns_ble.c
 C_SOURCES += $(BLE_LIB)/ns_library/ble/ns_ble_task.c
 
-# 16-bit raw data transfer server（N32-Hub 的 0xFFE0 服务）
+# 16-bit raw data transfer server（APR 0xFFF0/F1/F2）；
+# 客户端自己用 GATTC 实现（两路），不编译 SDK 的单实例 RDTSC 客户端
 C_SOURCES += $(BLE_LIB)/ns_ble_profile/rdts/rdtss/src/rdtss_16bit.c
 C_SOURCES += $(BLE_LIB)/ns_ble_profile/rdts/rdtss/src/rdtss_16bit_task.c
 C_SOURCES += $(BLE_LIB)/ns_ble_profile/rdts/rdts_common.c
@@ -84,12 +122,15 @@ C_INCLUDES  = -Isrc
 C_INCLUDES += -Isrc/app
 C_INCLUDES += -Isrc/services
 C_INCLUDES += -Isrc/drivers
+C_INCLUDES += -Isrc/proto
+C_INCLUDES += -Isrc/dp
 C_INCLUDES += -I$(BSP)/inc
 C_INCLUDES += -I$(FW)/CMSIS/core
 C_INCLUDES += -I$(FW)/CMSIS/device
 C_INCLUDES += -I$(FW)/n32wb033_std_periph_driver/inc
 C_INCLUDES += -Isrc/ble
 C_INCLUDES += -Isrc/ble/hub
+C_INCLUDES += -Isrc/ble/fob
 C_INCLUDES += -I$(BLE_LIB)/ns_ble_profile
 C_INCLUDES += -I$(BLE_LIB)/ns_ble_profile/dis/diss/api
 C_INCLUDES += -I$(BLE_LIB)/ns_ble_profile/bas/bass/api
@@ -167,10 +208,10 @@ $(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf | $(BUILD_DIR)
 	$(CP) -O binary -S $< $@
 
 $(BUILD_DIR):
-	mkdir -p $@
+	$(MKDIR)
 
 clean:
-	-rm -fR $(BUILD_DIR)
+	-$(CLEAN)
 
 -include $(wildcard $(BUILD_DIR)/*.d)
 

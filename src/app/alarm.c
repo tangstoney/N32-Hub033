@@ -19,17 +19,24 @@
 
 #define ALARM_TRACK        VOICE_IDX_ALARM   /* 8 */
 #define ALARM_POLL_MS      20U
+#define ALARM_MUTE_MS      60000U
 
 static bool s_armed = true;
 static bool s_present;
 static bool s_smoke;
 static bool s_panic;
+static bool s_auth;
+static bool s_shock;
 static bool s_looping;
+static uint32_t s_mute_until;
 static uint32_t s_last_poll;
 
 static bool alarm_condition(void)
 {
-    return s_present || s_smoke || s_panic;
+    if (s_panic) {
+        return true;                       /* 手动报警 bypass auth */
+    }
+    return (!s_auth && (s_present || s_smoke || s_shock));
 }
 
 void alarm_init(void)
@@ -38,7 +45,10 @@ void alarm_init(void)
     s_present  = radar_is_present();
     s_smoke    = false;
     s_panic    = false;
+    s_auth     = false;
+    s_shock    = false;
     s_looping  = false;
+    s_mute_until = 0U;
     s_last_poll = tick_ms();
 
     printf("[alarm] armed, radar=%s, loop track %u\r\n",
@@ -65,6 +75,15 @@ void alarm_poll(void)
     s_last_poll = now;
 
     want = s_armed && alarm_condition();
+
+    /* 静音窗口：只压报警音，不改 arm_state；到点自动恢复 */
+    if (s_mute_until != 0U) {
+        if ((int32_t)(now - s_mute_until) < 0) {
+            want = false;
+        } else {
+            s_mute_until = 0U;
+        }
+    }
 
     if (want && !s_looping) {
         voice_ret_t ret = voice_loop((uint16_t)ALARM_TRACK);
@@ -121,6 +140,39 @@ void alarm_set_panic(bool on)
         s_panic = on;
         if (logctl_enabled()) {
             printf("[alarm] panic %s\r\n", on ? "on" : "off");
+        }
+    }
+}
+
+void alarm_set_auth(bool on)
+{
+    if (s_auth != on) {
+        s_auth = on;
+        if (logctl_enabled()) {
+            printf("[alarm] auth %s\r\n", on ? "on" : "off");
+        }
+    }
+}
+
+bool alarm_is_auth(void)
+{
+    return s_auth;
+}
+
+void alarm_set_mute(bool on)
+{
+    s_mute_until = on ? (tick_ms() + ALARM_MUTE_MS) : 0U;
+    if (logctl_enabled()) {
+        printf("[alarm] mute %s\r\n", on ? "60s" : "off");
+    }
+}
+
+void alarm_on_impact(bool on)
+{
+    if (s_shock != on) {
+        s_shock = on;
+        if (logctl_enabled()) {
+            printf("[alarm] impact %s\r\n", on ? "on" : "off");
         }
     }
 }
