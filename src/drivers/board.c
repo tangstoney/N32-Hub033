@@ -3,6 +3,8 @@
  * @brief   LED / 按键 / 背光的板级初始化与操作
  */
 #include "board.h"
+#include "charger.h"
+#include "imu.h"
 #include "n32wb033.h"
 #include "n32wb033_gpio.h"
 #include "n32wb033_rcc.h"
@@ -94,5 +96,22 @@ void board_lcd_backlight(bool on)
         GPIO_SetBits(BOARD_LCD_BLK_PORT, BOARD_LCD_BLK_PIN);
     } else {
         GPIO_ResetBits(BOARD_LCD_BLK_PORT, BOARD_LCD_BLK_PIN);
+    }
+}
+
+/* EXTI4_15 共享：充电器 INT(PC11) + IMU 活动(PB13) + IMU DRDY(PB12) */
+void EXTI4_15_IRQHandler(void)
+{
+    if (EXTI_GetStatusFlag(BOARD_CHG_INT_EXTI) != RESET) {
+        charger_int_irq_handler();
+        EXTI_ClrITPendBit(BOARD_CHG_INT_EXTI);
+    }
+    if (EXTI_GetStatusFlag(BOARD_IMU_INT_EXTI) != RESET) {
+        imu_motion_irq_handler();
+        EXTI_ClrITPendBit(BOARD_IMU_INT_EXTI);
+    }
+    if (EXTI_GetStatusFlag(BOARD_IMU_DRDY_EXTI) != RESET) {
+        imu_drdy_irq_handler();
+        EXTI_ClrITPendBit(BOARD_IMU_DRDY_EXTI);
     }
 }

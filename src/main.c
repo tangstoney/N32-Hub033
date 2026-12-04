@@ -22,6 +22,7 @@
 #include "voice.h"
 #include "seg_lcd.h"
 #include "imu.h"
+#include "imu_app.h"
 #include "tick.h"
 #include "retarget.h"
 #include "alarm.h"
@@ -78,7 +79,12 @@ int main(void)
     seg_lcd_fill(0x00);
     board_lcd_backlight(true);
 
-    /* IMU 探测：未到货会打印 not found，不阻塞启动 */
+    /* 充电管理 SGM41512：I2C1 PA1/PA0，地址 0x1A。
+     * 先初始化充电器，再探测 IMU：charger_init 会做一次总线恢复/重配，
+     * 放在 IMU 配置之后会把 IMU 的配置状态打断。 */
+#if RD91_BENCH_MODULES
+    charger_init();
+
     {
         uint8_t addr = 0U;
         if (imu_probe(&addr)) {
@@ -86,10 +92,11 @@ int main(void)
         } else {
             printf("imu  : not found (module not connected)\r\n");
         }
+        imu_app_init();
     }
-
-    /* 充电管理 SGM41512：I2C1 PA1/PA0，地址 0x1A */
-    charger_init();
+#else
+    printf("imu/chg: bench modules disabled (RD91_BENCH_MODULES=0)\r\n");
+#endif
 
     printf("\r\n");
     console_init();
@@ -109,7 +116,17 @@ int main(void)
         evt = radar_poll();
         alarm_on_radar_event(evt);
         alarm_poll();
-        charger_poll();
+#if RD91_BENCH_MODULES
+        /* 采集期间跳过充电器轮询：模块没接时 charger_poll 每 2s 会复位
+         * 共享的 I2C1，导致 IMU 突发读大量失败。 */
+        if (!imu_capture_active()) {
+#if RD91_CHG_POLL_EN
+            charger_poll();
+#endif
+        }
+        imu_app_poll();       /* DRDY 触发冲击/车辆判定 */
+        imu_capture_poll();   /* imu cap：非阻塞采样，不打断 BLE */
+#endif
 
         if (evt == RADAR_EVT_PRESENT) {
             if (logctl_enabled()) {

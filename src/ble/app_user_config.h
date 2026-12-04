@@ -55,9 +55,9 @@ extern "C" {
 #define CFG_PRF_RDTSC                       0
 #define CFG_PRF_RDTSS                       0
 
-/* 1 条手机 slave + 2 条 Fob/Smoke master */
-#define BLE_MASTER_CONN                     2
-#define BLE_SLAVE_CONN                      1
+/* 业务容量：1 Smoke + 3 Fob + 2 手机 = 6 条（APP_CON_IDX_MAX） */
+#define BLE_MASTER_CONN                     4
+#define BLE_SLAVE_CONN                      2
 #if (BLE_MASTER_CONN + BLE_SLAVE_CONN > 6)
 #error BLE_MASTER_CONN + BLE_SLAVE_CONN exceed APP_CON_IDX_MAX
 #endif

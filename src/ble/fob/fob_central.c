@@ -32,7 +32,7 @@
 #define APR_CCCD_UUID       0x2902U
 #define APR_SECRET_LEN      16U
 #define APR_IDENT_LEN       24U
-#define APR_SESS_MAX        2U
+#define APR_SESS_MAX        FOB_SESSION_MAX
 #define APR_HANDSHAKE_MS    800U
 
 static const uint8_t k_apr_secret[APR_SECRET_LEN] =
@@ -469,9 +469,11 @@ static int gattc_svc_ind_handler(ke_msg_id_t const msgid,
     }
 
     s->ready = true;
-    printf("[fob] k%u ready svc=%04X-%04X w=%04X n=%04X c=%04X\r\n",
-           (unsigned)s->kind, (unsigned)s->svc_start, (unsigned)s->svc_end,
-           (unsigned)s->h_write, (unsigned)s->h_notify, (unsigned)s->h_ccc);
+    if (logctl_enabled()) {
+        printf("[fob] k%u ready svc=%04X-%04X w=%04X n=%04X c=%04X\r\n",
+               (unsigned)s->kind, (unsigned)s->svc_start, (unsigned)s->svc_end,
+               (unsigned)s->h_write, (unsigned)s->h_notify, (unsigned)s->h_ccc);
+    }
     sess_start(s);
 
     return KE_MSG_CONSUMED;
@@ -551,8 +553,10 @@ void fob_central_link_added(uint8_t conidx, uint8_t kind)
     s->h_ccc = ATT_INVALID_HANDLE;
     proto_a6_rx_init(&s->rx);
 
-    printf("[fob] discover FFF0, conidx=%u kind=%u\r\n",
-           (unsigned)conidx, (unsigned)kind);
+    if (logctl_enabled()) {
+        printf("[fob] discover FFF0, conidx=%u kind=%u\r\n",
+               (unsigned)conidx, (unsigned)kind);
+    }
 
     req = KE_MSG_ALLOC_DYN(GATTC_SDP_SVC_DISC_CMD,
                            KE_BUILD_ID(TASK_GATTC, conidx), TASK_APP,
@@ -602,8 +606,10 @@ void fob_central_link_removed(uint8_t conidx){
     apr_sess_t *s = sess_by_conidx(conidx);
 
     if (s != NULL) {
-        printf("[fob] session gone, conidx=%u kind=%u\r\n",
-               (unsigned)conidx, (unsigned)s->kind);
+        if (logctl_enabled()) {
+            printf("[fob] session gone, conidx=%u kind=%u\r\n",
+                   (unsigned)conidx, (unsigned)s->kind);
+        }
         memset(s, 0, sizeof(*s));
     }
 }

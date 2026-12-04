@@ -64,8 +64,11 @@ C_SOURCES += src/drivers/radar.c
 C_SOURCES += src/drivers/voice.c
 C_SOURCES += src/drivers/seg_lcd.c
 C_SOURCES += src/drivers/imu.c
+C_SOURCES += src/app/imu_app.c
 C_SOURCES += src/drivers/charger.c
 DEFS += -DRD91_BOARD_STB
+# 台架外挂模块：1 = STB 评估板 + SGM41512/IMU 模块；真实板/拆掉模块时设 0
+RD91_BENCH_MODULES ?= 1
 else
 C_SOURCES  = src/main_hub.c
 C_SOURCES += src/drivers/board_hub.c
@@ -73,7 +76,47 @@ C_SOURCES += src/drivers/hub_link.c
 C_SOURCES += src/drivers/cw2217.c
 C_SOURCES += src/services/console_hub.c
 DEFS += -DRD91_BOARD_HUB
+# 真实 Hub 板：充电/IMU 在 G452 侧，WB033 不实例化
+RD91_BENCH_MODULES ?= 0
 endif
+DEFS += -DRD91_BENCH_MODULES=$(RD91_BENCH_MODULES)
+# 台架 IMU 运行时是否轮询充电器（排查共享 I2C 冲突时可设 0）
+RD91_CHG_POLL_EN ?= 1
+DEFS += -DRD91_CHG_POLL_EN=$(RD91_CHG_POLL_EN)
+# 台架 IMU I2C 速率：按要求统一 400k
+RD91_IMU_I2C_SPEED ?= 400000
+DEFS += -DRD91_IMU_I2C_SPEED=$(RD91_IMU_I2C_SPEED)
+# I2C1 是 IMU/充电器/CW2217 共享的，统一用同一个速率
+DEFS += -DRD91_I2C1_SPEED=$(RD91_IMU_I2C_SPEED)
+# IMU 采样参数（都可命令行覆盖，不用改文件）：
+#   FS:   0=±2g 1=±4g 2=±8g 3=±16g
+#   ODR:  3=1000Hz 4=500 5=250 6=125 7=62.5 8=31.25
+#   ANYM: Any-Motion 阈值，单位 1/32g（2 = 0.0625g）
+RD91_IMU_ACCEL_FS_CODE  ?= 2
+RD91_IMU_ACCEL_ODR_CODE ?= 5
+RD91_IMU_ANYM_THR_LSB   ?= 4
+RD91_IMU_GYRO_EN        ?= 1
+DEFS += -DRD91_IMU_ACCEL_FS_CODE=$(RD91_IMU_ACCEL_FS_CODE)
+DEFS += -DRD91_IMU_ACCEL_ODR_CODE=$(RD91_IMU_ACCEL_ODR_CODE)
+DEFS += -DRD91_IMU_ANYM_THR_LSB=$(RD91_IMU_ANYM_THR_LSB)
+DEFS += -DRD91_IMU_GYRO_EN=$(RD91_IMU_GYRO_EN)
+# 冲击检测阈值（mg / ms），换壳或换安装方式后重新标定
+RD91_IMPACT_ENTER_MG   ?= 2000
+RD91_IMPACT_RELEASE_MG ?= 1500
+RD91_IMPACT_GAP_MS     ?= 150
+DEFS += -DRD91_IMPACT_ENTER_MG=$(RD91_IMPACT_ENTER_MG)
+DEFS += -DRD91_IMPACT_RELEASE_MG=$(RD91_IMPACT_RELEASE_MG)
+DEFS += -DRD91_IMPACT_GAP_MS=$(RD91_IMPACT_GAP_MS)
+# 入侵判定：布防未鉴权时，10 秒内 3 次冲击
+RD91_INTRUSION_COUNT     ?= 3
+RD91_INTRUSION_WINDOW_MS ?= 10000
+DEFS += -DRD91_INTRUSION_COUNT=$(RD91_INTRUSION_COUNT)
+DEFS += -DRD91_INTRUSION_WINDOW_MS=$(RD91_INTRUSION_WINDOW_MS)
+# 车辆位移判据：500ms 窗口，窗口合位移 > ENTER_MM 判移动
+RD91_VEH_ENTER_MM ?= 250
+RD91_VEH_EXIT_MM  ?= 150
+DEFS += -DRD91_VEH_ENTER_MM=$(RD91_VEH_ENTER_MM)
+DEFS += -DRD91_VEH_EXIT_MM=$(RD91_VEH_EXIT_MM)
 
 C_SOURCES += src/services/tick.c
 C_SOURCES += src/services/logctl.c
@@ -182,7 +225,7 @@ ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections -g -gdwarf-2
 
 LDSCRIPT = n32wb033_flash.ld
 LDFLAGS  = $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
-           -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
+           -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections -lm
 
 OBJECTS  = $(addprefix $(BUILD_DIR)/,$(notdir $(C_SOURCES:.c=.o)))
 vpath %.c $(sort $(dir $(C_SOURCES)))

@@ -93,6 +93,7 @@ void console_hub_help(void)
     printf(" impact             - simulate IMU impact\r\n");
     printf(" pair               - open pairing window\r\n");
     printf(" ble               - BLE adv/conn state\r\n");
+    printf(" ble max <m> <s>   - runtime role split (m+s<=6)\r\n");
     printf(" dp                - dump all DP values\r\n");
     printf(" dp set <name> <v> - simulate a DP value\r\n");
 
@@ -270,14 +271,30 @@ static void cmd_dp(char *a1, char *a2, char *a3)
     }
 }
 
-static void cmd_ble(void)
+static void cmd_ble(char *a1, char *a2, char *a3)
 {
-    printf("ble: adv_mode=%d slave=%d master=%d mtu=%d link_state=%d target=%d\r\n",
-           ble_app_adv_mode(), ble_app_slave_num(), ble_app_master_num(),
-           ble_app_mtu(), ble_app_link_state(), ble_app_link_target());
-    printf("ble: fob=%d smoke=%d rssi=%d dist=%um near=%u\r\n",
-           fob_central_ready(FOB_KIND_FOB) ? 1 : 0,
-           fob_central_ready(FOB_KIND_SMOKE) ? 1 : 0,
+    int phone;
+    int fob;
+    int smoke;
+
+    if (a1 != NULL && strcmp(a1, "max") == 0) {
+        int m = arg_int(a2, 0);
+        int s = arg_int(a3, 0);
+
+        if (!ble_app_set_role_max((uint8_t)m, (uint8_t)s)) {
+            printf("ble: max requires master>=1, slave>=1, master+slave<=6\r\n");
+        }
+        return;
+    }
+
+    phone = ble_app_slave_num();
+    fob = ble_app_fob_count();
+    smoke = ble_app_smoke_count();
+    printf("ble: adv=%d phone=%d fob=%d smoke=%d total=%d (slave=%d/%d master=%d/%d) mtu=%d state=%d\r\n",
+           ble_app_adv_mode(), phone, fob, smoke, phone + fob + smoke,
+           phone, ble_app_max_slave(), ble_app_master_num(), ble_app_max_master(),
+           ble_app_mtu(), ble_app_link_state());
+    printf("ble: rssi=%d dist=%um near=%u\r\n",
            (int)rd91_dp_rssi(), (unsigned)rd91_dp_distance_m(),
            (unsigned)rd91_dp_near_cnt());
 }
@@ -445,7 +462,7 @@ void console_hub_poll(void)
                 } else if (strcmp(cmd, "apr") == 0) {
                     cmd_apr(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "ble") == 0) {
-                    cmd_ble();
+                    cmd_ble(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "dp") == 0) {
                     cmd_dp(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "fob") == 0) {

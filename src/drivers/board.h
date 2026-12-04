@@ -20,6 +20,25 @@ extern "C" {
 #include "n32wb033_rcc.h"
 #include "n32wb033_exti.h"
 
+/* ---------------- 台架外挂模块开关 ------------------------------------
+ * 1 = STB 评估板 + 外挂 SGM41512 / QMI8A01Z 模块
+ * 0 = 模块不在 WB033 上（真实 Hub 板的充电/IMU 在 G452 侧）
+ * 由 Makefile 定义，一般不用手改。 */
+#ifndef RD91_BENCH_MODULES
+#define RD91_BENCH_MODULES  1
+#endif
+
+/* 台架 IMU 运行时是否轮询充电器；调试 I2C 冲突时可设 0 */
+#ifndef RD91_CHG_POLL_EN
+#define RD91_CHG_POLL_EN    1
+#endif
+
+/* ---------------- I2C1 共享总线速率 ----------------------------------
+ * IMU / SGM41512 / CW2217 都挂 I2C1，统一 400k。 */
+#ifndef RD91_I2C1_SPEED
+#define RD91_I2C1_SPEED     400000U
+#endif
+
 /* ---------------- 调试串口 USART1：接 U2 虚拟串口，115200 ----------------
  * 该组引脚由 SDK 的 bsp/log.c 固定为 PB6(TX)/PB7(RX)，此处仅作说明。 */
 
@@ -81,16 +100,31 @@ extern "C" {
 #define BOARD_LCD_BLK_PIN   GPIO_PIN_5
 #define BOARD_LCD_CLK       RCC_APB2_PERIPH_GPIOC
 
-/* ---------------- IMU QMI8A01z（未到货，预留） -----------------------
- * I2C1 SCL=PA1 / SDA=PA0（AF4，400kHz），INT1=PC6（EXTI）
- * 地址 0x6A(SA0 高/悬空) 或 0x6B(SA0 低)，WHO_AM_I(0x00)=0x05 */
+/* ---------------- IMU QMI8A01z（台架模块） ----------------------------
+ * I2C1 SCL=PA1 / SDA=PA0（AF4）
+ * 模块 INT1 -> PB13（EXTI13，Any-Motion）
+ * 模块 INT2 -> PB12（EXTI12，数据就绪 DRDY）
+ * 地址 0x6A(SA0 高/悬空) 或 0x6B(SA0 低)，WHO_AM_I(0x00)=0x05
+ *
+ * 不要动 PA1：它是 I2C1 SCL。PB7/PB5 也不要动（调试串口/语音）。
+ * 为什么不用 PB11：PB11 是 EXTI11，与充电器 INT(PC11/EXTI11) 冲突，
+ * 同一条 EXTI 线只能选一个端口。PB12/PB13 对应的 EXTI12/13 空闲。 */
 #define BOARD_IMU_SCL_PORT  GPIOA
 #define BOARD_IMU_SCL_PIN   GPIO_PIN_1
 #define BOARD_IMU_SDA_PORT  GPIOA
 #define BOARD_IMU_SDA_PIN   GPIO_PIN_0
 #define BOARD_IMU_AF        GPIO_AF4
-#define BOARD_IMU_INT_PORT  GPIOC
-#define BOARD_IMU_INT_PIN   GPIO_PIN_6
+#define BOARD_IMU_INT_PORT  GPIOB
+#define BOARD_IMU_INT_PIN   GPIO_PIN_13
+#define BOARD_IMU_INT_EXTI  EXTI_LINE13
+#define BOARD_IMU_INT_PORTSRC GPIOB_PORT_SOURCE
+#define BOARD_IMU_INT_PINSRC GPIO_PIN_SOURCE13
+#define BOARD_IMU_DRDY_PORT  GPIOB
+#define BOARD_IMU_DRDY_PIN   GPIO_PIN_12
+#define BOARD_IMU_DRDY_EXTI  EXTI_LINE12
+#define BOARD_IMU_DRDY_PORTSRC GPIOB_PORT_SOURCE
+#define BOARD_IMU_DRDY_PINSRC GPIO_PIN_SOURCE12
+#define BOARD_IMU_EXTI_IRQn  EXTI4_15_IRQn
 
 /* ---------------- 充电 SGM41512（与 IMU 共用 I2C1） -------------------
  * I2C1 SCL=PA1 / SDA=PA0（AF4，400kHz）
@@ -103,6 +137,15 @@ extern "C" {
 #define BOARD_CHG_SDA_PORT  GPIOA
 #define BOARD_CHG_SDA_PIN   GPIO_PIN_0
 #define BOARD_CHG_AF        GPIO_AF4
+
+/* SGM41512 INT：PC11，开漏低有效，EXTI11 */
+#define BOARD_CHG_INT_PORT   GPIOC
+#define BOARD_CHG_INT_PIN    GPIO_PIN_11
+#define BOARD_CHG_INT_CLK    RCC_APB2_PERIPH_GPIOC
+#define BOARD_CHG_INT_EXTI   EXTI_LINE11
+#define BOARD_CHG_INT_PORTSRC GPIOC_PORT_SOURCE
+#define BOARD_CHG_INT_PINSRC GPIO_PIN_SOURCE11
+#define BOARD_CHG_INT_IRQn   EXTI4_15_IRQn
 
 /* ---------------- 初始化与开关 ---------------------------------------- */
 void board_init(void);

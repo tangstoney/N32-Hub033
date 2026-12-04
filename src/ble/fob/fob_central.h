@@ -19,6 +19,9 @@ extern "C" {
 #define FOB_KIND_FOB    1U
 #define FOB_KIND_SMOKE  2U
 
+/* 多路 central 会话上限：1 路 Smoke + 最多 5 路 Fob（覆盖 master=6 的测试） */
+#define FOB_SESSION_MAX 6U
+
 /* 注册 GATTC 消息分发（ble_app_init 里调用） */
 void fob_central_register(void);
 

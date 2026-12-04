@@ -63,12 +63,39 @@ static uint8_t  s_link_state = LINK_IDLE;
 static uint8_t  s_target_addr[6];
 static uint8_t  s_target_type;
 static uint8_t  s_target_kind;
-static uint16_t s_link_conhdl[3];
-static uint8_t  s_link_peer_idx[3];
 static uint32_t s_link_t;
 static uint32_t s_link_retry_ms;
-static volatile bool s_fob_connected;
-static volatile bool s_smoke_connected;
+
+/* 多路 master 连接：按 conidx 记账，支持多把 Fob + 1 个 Smoke */
+static uint16_t s_conn_conhdl[APP_CON_IDX_MAX];
+static uint8_t  s_conn_kind[APP_CON_IDX_MAX];
+static bool     s_conn_active[APP_CON_IDX_MAX];
+static uint8_t  s_fob_count;
+static uint8_t  s_smoke_count;
+static uint8_t  s_last_phone;
+static uint8_t  s_last_fob;
+static uint8_t  s_last_smoke;
+
+/* 运行时可调的角色上限；默认取 app_user_config.h 的值 */
+static uint8_t  s_max_master = BLE_MASTER_CONN;
+static uint8_t  s_max_slave  = BLE_SLAVE_CONN;
+
+static void log_link_counts(void)
+{
+    uint8_t phone = (uint8_t)s_slave_num;
+
+    if (phone == s_last_phone && s_fob_count == s_last_fob &&
+        s_smoke_count == s_last_smoke) {
+        return;
+    }
+    s_last_phone = phone;
+    s_last_fob = s_fob_count;
+    s_last_smoke = s_smoke_count;
+    printf("[ble] links: phone=%u fob=%u smoke=%u total=%u (slave=%d master=%d)\r\n",
+           (unsigned)phone, (unsigned)s_fob_count, (unsigned)s_smoke_count,
+           (unsigned)(phone + s_fob_count + s_smoke_count),
+           (int)s_slave_num, (int)s_master_num);
+}
 
 static void app_user_msg_handler(ke_msg_id_t const msgid, void const *p_param)
 {
@@ -79,10 +106,12 @@ static void app_user_msg_handler(ke_msg_id_t const msgid, void const *p_param)
 static void app_ble_adv_msg_handler(enum app_adv_mode adv_mode)
 {
     s_adv_mode = (int)adv_mode;
-    printf("[ble] adv mode %d\r\n", (int)adv_mode);
+    if (logctl_enabled()) {
+        printf("[ble] adv mode %d\r\n", (int)adv_mode);
+    }
 
     if (adv_mode == APP_ADV_MODE_STOP) {
-        if (ns_ble_slave_connection_num() < BLE_SLAVE_CONN) {
+        if (ns_ble_slave_connection_num() < s_max_slave) {
             ns_ble_adv_start();
         }
     }
@@ -92,7 +121,7 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
 {
     s_slave_num = (int)ns_ble_slave_connection_num();
     s_master_num = (int)ns_ble_master_connection_num();
-    hub_business_link(s_slave_num > 0, s_fob_connected, s_smoke_connected);
+    hub_business_link(s_slave_num > 0, s_fob_count > 0, s_smoke_count > 0);
 
     switch (p_ble_msg->msg_id) {
     case APP_BLE_OS_READY:
@@ -108,10 +137,12 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
         const struct gapc_connection_req_ind *ind = p_ble_msg->msg.p_connection_ind;
         uint8_t role = (ind != NULL) ? ind->role : ROLE_SLAVE;
 
-        printf("[ble] connected role=%s (slave=%u master=%u)\r\n",
-               (role == ROLE_MASTER) ? "master" : "slave",
-               (unsigned)ns_ble_slave_connection_num(),
-               (unsigned)ns_ble_master_connection_num());
+        if (logctl_enabled()) {
+            printf("[ble] connected role=%s (slave=%u master=%u)\r\n",
+                   (role == ROLE_MASTER) ? "master" : "slave",
+                   (unsigned)ns_ble_slave_connection_num(),
+                   (unsigned)ns_ble_master_connection_num());
+        }
 
         if (role == ROLE_MASTER) {
             uint8_t conidx = app_env.conidx;
@@ -121,13 +152,15 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
                 conidx = ns_ble_get_conidx_by_role(ROLE_MASTER);
             }
             if (kind == FOB_KIND_FOB) {
-                s_fob_connected = true;
+                s_fob_count++;
             } else if (kind == FOB_KIND_SMOKE) {
-                s_smoke_connected = true;
+                s_smoke_count++;
             }
-            if (kind >= FOB_KIND_FOB && kind <= FOB_KIND_SMOKE) {
-                s_link_conhdl[kind] = app_env.conn_env[conidx].conhdl;
-                s_link_peer_idx[kind] = conidx;
+            if (kind >= FOB_KIND_FOB && kind <= FOB_KIND_SMOKE &&
+                conidx < APP_CON_IDX_MAX) {
+                s_conn_active[conidx] = true;
+                s_conn_kind[conidx] = kind;
+                s_conn_conhdl[conidx] = app_env.conn_env[conidx].conhdl;
             }
             s_link_state = LINK_CONNECTED;
             s_link_t = tick_ms();
@@ -137,7 +170,7 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
         }
         /* 连接建立后由 Hub 主动发起 MTU 交换（init 阶段没有 conidx，调了无效） */
         ns_ble_mtu_set(247U);
-        hub_business_link(s_slave_num > 0, s_fob_connected, s_smoke_connected);
+        hub_business_link(s_slave_num > 0, s_fob_count > 0, s_smoke_count > 0);
         break;
     }
 
@@ -145,28 +178,36 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
     {
         const struct gapc_disconnect_ind *d = p_ble_msg->msg.p_disconnect_ind;
         uint16_t conhdl = (d != NULL) ? d->conhdl : 0U;
-        uint8_t k;
+        uint8_t i;
 
-        printf("[ble] disconnected (conhdl=%u)\r\n", (unsigned)conhdl);
+        if (logctl_enabled()) {
+            printf("[ble] disconnected (conhdl=%u)\r\n", (unsigned)conhdl);
+        }
 
-        /* 用连接句柄判断是哪一路 Fob/Smoke 掉了 */
-        for (k = FOB_KIND_FOB; k <= FOB_KIND_SMOKE; k++) {
-            bool conn = (k == FOB_KIND_FOB) ? s_fob_connected : s_smoke_connected;
-            if (conn && s_link_conhdl[k] == conhdl) {
-                printf("[ble] %s link lost\r\n",
-                       (k == FOB_KIND_FOB) ? "Fob" : "Smoke");
-                if (k == FOB_KIND_FOB) {
-                    s_fob_connected = false;
-                } else {
-                    s_smoke_connected = false;
+        /* 用连接句柄找到是哪一路 master（多把 Fob / Smoke） */
+        for (i = 0U; i < APP_CON_IDX_MAX; i++) {
+            if (s_conn_active[i] && s_conn_conhdl[i] == conhdl) {
+                uint8_t kind = s_conn_kind[i];
+
+                if (logctl_enabled()) {
+                    printf("[ble] %s link lost (conidx=%u)\r\n",
+                           (kind == FOB_KIND_FOB) ? "Fob" : "Smoke",
+                           (unsigned)i);
                 }
-                fob_central_link_removed(s_link_peer_idx[k]);
-                s_link_conhdl[k] = 0U;
-                s_link_peer_idx[k] = 0xFFU;
+                s_conn_active[i] = false;
+                s_conn_kind[i] = 0U;
+                s_conn_conhdl[i] = 0U;
+                if (kind == FOB_KIND_FOB && s_fob_count > 0U) {
+                    s_fob_count--;
+                } else if (kind == FOB_KIND_SMOKE && s_smoke_count > 0U) {
+                    s_smoke_count--;
+                }
+                fob_central_link_removed(i);
                 s_link_state = LINK_IDLE;
                 s_target_kind = 0U;
                 s_link_retry_ms = tick_ms() + LINK_RETRY_MS;
                 s_scan_next_ms = tick_ms();
+                break;
             }
         }
 
@@ -175,7 +216,11 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
             rd91_dp_set_rssi(0);
             hub_app_clear_notify();
         }
-        hub_business_link(s_slave_num > 0, s_fob_connected, s_smoke_connected);
+        /* 手机断开后 SDK 不一定会回调 APP_ADV_MODE_STOP，主动补开广播 */
+        if (s_slave_num < (int)s_max_slave) {
+            ns_ble_adv_start();
+        }
+        hub_business_link(s_slave_num > 0, s_fob_count > 0, s_smoke_count > 0);
         break;
     }
 
@@ -200,6 +245,8 @@ static void app_ble_msg_handler(struct ble_msg_t const *p_ble_msg)
     default:
         break;
     }
+
+    log_link_counts();
 }
 
 static void app_ble_gap_params_init(void)
@@ -352,6 +399,12 @@ static void app_ble_scan_data_handler(struct gapm_ext_adv_report_ind const *p_pa
     rssi = (int8_t)p_param->rssi;
     now  = tick_ms();
 
+    /* 已连接的手机/钥匙/烟罐不再作为新目标，也不计入近场数量；
+     * 必须先判断，否则已连接设备继续广播时会被重复连接 -> connect timeout */
+    if (near_is_authorized(&p_param->trans_addr)) {
+        return;
+    }
+
     /* Fob/Smoke 优先：记住目标，由 ble_app_poll 发起连接 */
     if (s_link_state == LINK_IDLE && s_target_kind == 0U &&
         (int32_t)(now - s_link_retry_ms) >= 0) {
@@ -363,22 +416,26 @@ static void app_ble_scan_data_handler(struct gapm_ext_adv_report_ind const *p_pa
             kind = FOB_KIND_SMOKE;
         }
         if (kind != FOB_KIND_NONE) {
-            bool already = ((kind == FOB_KIND_FOB) && s_fob_connected) ||
-                           ((kind == FOB_KIND_SMOKE) && s_smoke_connected);
+            uint8_t total = (uint8_t)(s_fob_count + s_smoke_count);
+            bool already = false;
+
+            if (kind == FOB_KIND_FOB) {
+                already = (total >= s_max_master);
+            } else {
+                already = (s_smoke_count > 0U) || (total >= s_max_master);
+            }
             if (!already) {
                 memcpy(s_target_addr, addr, 6U);
                 s_target_type = type;
                 s_target_kind = kind;
-                printf("[ble] found %s %02X%02X%02X%02X%02X%02X type=%u rssi=%d\r\n",
-                       (kind == FOB_KIND_FOB) ? "Fob" : "Smoke",
-                       addr[5], addr[4], addr[3], addr[2], addr[1], addr[0],
-                       (unsigned)type, (int)rssi);
+                if (logctl_enabled()) {
+                    printf("[ble] found %s %02X%02X%02X%02X%02X%02X type=%u rssi=%d\r\n",
+                           (kind == FOB_KIND_FOB) ? "Fob" : "Smoke",
+                           addr[5], addr[4], addr[3], addr[2], addr[1], addr[0],
+                           (unsigned)type, (int)rssi);
+                }
             }
         }
-    }
-
-    if (near_is_authorized(&p_param->trans_addr)) {
-        return;
     }
 
     for (i = 0U; i < NEAR_MAX; i++) {
@@ -505,24 +562,67 @@ int ble_app_link_target(void)
     return (int)s_target_kind;
 }
 
+int ble_app_fob_count(void)
+{
+    return (int)s_fob_count;
+}
+
+int ble_app_smoke_count(void)
+{
+    return (int)s_smoke_count;
+}
+
+int ble_app_max_master(void)
+{
+    return (int)s_max_master;
+}
+
+int ble_app_max_slave(void)
+{
+    return (int)s_max_slave;
+}
+
+bool ble_app_set_role_max(uint8_t master, uint8_t slave)
+{
+    if (master < 1U || slave < 1U ||
+        master > (uint8_t)APP_CON_IDX_MAX || slave > (uint8_t)APP_CON_IDX_MAX ||
+        (uint16_t)master + slave > (uint16_t)APP_CON_IDX_MAX) {
+        return false;
+    }
+    s_max_master = master;
+    s_max_slave = slave;
+    printf("[ble] role max: master=%u slave=%u total=%u\r\n",
+           (unsigned)master, (unsigned)slave, (unsigned)(master + slave));
+    if (s_slave_num < (int)s_max_slave) {
+        ns_ble_adv_start();
+    }
+    return true;
+}
+
 void ble_app_disconnect_fob(void)
 {
-    uint8_t conidx = s_link_peer_idx[FOB_KIND_FOB];
-    struct gapc_disconnect_cmd *cmd;
+    uint8_t i;
+    bool any = false;
 
-    if (!s_fob_connected || conidx >= APP_CON_IDX_MAX) {
-        printf("[ble] pair: Fob not connected\r\n");
-        return;
+    for (i = 0U; i < APP_CON_IDX_MAX; i++) {
+        struct gapc_disconnect_cmd *cmd;
+
+        if (!s_conn_active[i] || s_conn_kind[i] != FOB_KIND_FOB) {
+            continue;
+        }
+        cmd = KE_MSG_ALLOC(GAPC_DISCONNECT_CMD,
+                           KE_BUILD_ID(TASK_GAPC, i), TASK_APP,
+                           gapc_disconnect_cmd);
+        cmd->operation = GAPC_DISCONNECT;
+        cmd->reason    = CO_ERROR_REMOTE_USER_TERM_CON;
+        ke_msg_send(cmd);
+        any = true;
+        printf("[ble] pair: disconnect Fob conidx=%u\r\n", (unsigned)i);
     }
 
-    cmd = KE_MSG_ALLOC(GAPC_DISCONNECT_CMD,
-                       KE_BUILD_ID(TASK_GAPC, conidx), TASK_APP,
-                       gapc_disconnect_cmd);
-    cmd->operation = GAPC_DISCONNECT;
-    cmd->reason    = CO_ERROR_REMOTE_USER_TERM_CON;
-    ke_msg_send(cmd);
-
-    printf("[ble] pair: disconnect Fob conidx=%u\r\n", (unsigned)conidx);
+    if (!any) {
+        printf("[ble] pair: Fob not connected\r\n");
+    }
 }
 
 void ble_app_poll(void)
@@ -530,8 +630,16 @@ void ble_app_poll(void)
     uint32_t now = tick_ms();
     uint8_t i;
     bool changed = false;
+    static uint32_t s_adv_retry_ms;
 
     fob_central_poll();
+
+    /* 兜底：手机数没满但广播被 SDK 停了，2s 内补开一次 */
+    if (s_adv_mode >= 0 && s_slave_num < (int)s_max_slave &&
+        (int32_t)(now - s_adv_retry_ms) >= 0) {
+        s_adv_retry_ms = now + 2000U;
+        ns_ble_adv_start();
+    }
 
     for (i = 0U; i < NEAR_MAX; i++) {
         if (s_near[i].last_ms != 0U &&
@@ -564,8 +672,10 @@ void ble_app_poll(void)
             }
             s_link_t = now;
             s_link_state = LINK_WAIT_DELETE;
-            printf("[ble] scan stopped, init in %ums\r\n",
-                   (unsigned)LINK_DELETE_WAIT_MS);
+            if (logctl_enabled()) {
+                printf("[ble] scan stopped, init in %ums\r\n",
+                       (unsigned)LINK_DELETE_WAIT_MS);
+            }
         }
         break;
 
@@ -574,17 +684,22 @@ void ble_app_poll(void)
             ns_ble_start_init(s_target_addr, s_target_type);
             s_link_t = now;
             s_link_state = LINK_CONNECTING;
-            printf("[ble] connecting %02X%02X%02X%02X%02X%02X type=%u kind=%u\r\n",
-                   s_target_addr[5], s_target_addr[4], s_target_addr[3],
-                   s_target_addr[2], s_target_addr[1], s_target_addr[0],
-                   (unsigned)s_target_type, (unsigned)s_target_kind);
+            if (logctl_enabled()) {
+                printf("[ble] connecting %02X%02X%02X%02X%02X%02X type=%u kind=%u\r\n",
+                       s_target_addr[5], s_target_addr[4], s_target_addr[3],
+                       s_target_addr[2], s_target_addr[1], s_target_addr[0],
+                       (unsigned)s_target_type, (unsigned)s_target_kind);
+            }
         }
         break;
 
     case LINK_CONNECTING:
         if ((uint32_t)(now - s_link_t) >= LINK_CONNECT_TIMEOUT_MS) {
-            printf("[ble] connect timeout, retry in %ums\r\n",
-                   (unsigned)LINK_RETRY_MS);
+            printf("[ble] connect timeout %s %02X%02X%02X%02X%02X%02X type=%u, retry in %ums\r\n",
+                   (s_target_kind == FOB_KIND_FOB) ? "Fob" : "Smoke",
+                   s_target_addr[5], s_target_addr[4], s_target_addr[3],
+                   s_target_addr[2], s_target_addr[1], s_target_addr[0],
+                   (unsigned)s_target_type, (unsigned)LINK_RETRY_MS);
             ns_ble_stop_init();
             ns_ble_delete_init();
             s_link_state = LINK_IDLE;

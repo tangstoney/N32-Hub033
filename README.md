@@ -44,7 +44,7 @@
 | B06 | 雷达 MS24 OUT | ✅ 已实现（双边沿 EXTI） | `radar` / `radar watch` |
 | B07 | 语音 HM01 | ✅ 已实现（UART + 帧解析） | `voice play 8` / `voice idx` |
 | B08 | 段码屏 3×TM1621B | ✅ 已实现（移植已验证驱动） | `lcd test` / `lcd all` |
-| B05 | IMU QMI8A01z | ⏳ **模块未到货** | `imu` 返回 not found |
+| B05 | IMU QMI8A01z | ⏳ **仅有裸片，需要搭板子连上** | `imu` 返回 not found |
 | B09 | 报警业务 | ✅ 已实现 | 雷达有人 → `voice loop 8`，无人 → `voice stop` |
 | B10 | 充电 SGM41512 | ✅ I2C 驱动 + 状态/故障 | `chg` / `chg reg 0x0B` |
 | B03 | BLE 广播/连接 | ✅ M1：`N32-Hub` + `0xFFE0/E1/E2` | nRF Connect 写 FFE2 → FFE1 回显 |

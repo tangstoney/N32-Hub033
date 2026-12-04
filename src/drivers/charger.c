@@ -27,10 +27,13 @@
 #include "n32wb033_gpio.h"
 #include "n32wb033_rcc.h"
 #include "n32wb033_i2c.h"
+#include "n32wb033_exti.h"
+#include "misc.h"
 
 #define CHG_I2C          BOARD_CHG_I2C
 #define CHG_ADDR8        0x34U      /* 7-bit 0x1A << 1 */
 #define CHG_TIMEOUT      0x8000U
+#define CHG_INT_DEBOUNCE_MS 50U     /* INT 抖动消抖窗口 */
 
 #define CHG_REG_INPUT    0x00U
 #define CHG_REG_CTRL1    0x01U
@@ -58,6 +61,67 @@ static charger_state_t   s_state = CHARGER_STATE_UNKNOWN;
 static charger_status_t  s_status;
 static uint32_t          s_last_poll;
 static uint8_t           s_last_s1 = 0xFFU;
+static volatile uint32_t s_int_count;     /* 消抖后的事件数 */
+static volatile uint32_t s_int_edges;     /* 原始下降沿数（诊断用） */
+static volatile uint32_t s_int_last_ms;
+static volatile bool     s_int_pending;
+static uint8_t           s_fail_count;    /* 连续 I2C 读失败次数 */
+static uint32_t          s_recover_ms;
+static uint16_t          s_user_ichg_ma;  /* 用户设置的充电电流，0=默认 */
+static uint16_t          s_user_iindpm_ma;/* 用户设置的输入限流，0=默认 */
+static int8_t            s_user_chg_en = -1; /* -1=未设置 */
+static int8_t            s_user_hiz = -1;
+
+static void charger_int_init(void)
+{
+    GPIO_InitType gpio;
+    EXTI_InitType exti;
+    NVIC_InitType nvic;
+
+    RCC_EnableAPB2PeriphClk(BOARD_CHG_INT_CLK, ENABLE);
+
+    GPIO_InitStruct(&gpio);
+    gpio.Pin       = BOARD_CHG_INT_PIN;
+    gpio.GPIO_Mode = GPIO_MODE_INPUT;
+    gpio.GPIO_Pull = GPIO_PULL_UP;
+    GPIO_InitPeripheral(BOARD_CHG_INT_PORT, &gpio);
+
+    GPIO_ConfigEXTILine(BOARD_CHG_INT_PORTSRC, BOARD_CHG_INT_PINSRC);
+
+    EXTI_InitStruct(&exti);
+    exti.EXTI_Line    = BOARD_CHG_INT_EXTI;
+    exti.EXTI_Mode    = EXTI_Mode_Interrupt;
+    exti.EXTI_Trigger = EXTI_Trigger_Falling;
+    exti.EXTI_LineCmd = ENABLE;
+    EXTI_InitPeripheral(&exti);
+
+    nvic.NVIC_IRQChannel         = BOARD_CHG_INT_IRQn;
+    nvic.NVIC_IRQChannelPriority = NVIC_PRIORITY_2;
+    nvic.NVIC_IRQChannelCmd      = ENABLE;
+    NVIC_Init(&nvic);
+}
+
+bool charger_int_asserted(void)
+{
+    return (GPIO_ReadInputDataBit(BOARD_CHG_INT_PORT, BOARD_CHG_INT_PIN) == Bit_RESET);
+}
+
+uint32_t charger_int_count(void)
+{
+    return s_int_count;
+}
+
+uint32_t charger_int_edges(void)
+{
+    return s_int_edges;
+}
+
+void charger_int_irq_handler(void)
+{
+    s_int_edges++;
+    s_int_last_ms = tick_ms();
+    s_int_pending = true;
+}
 static uint8_t           s_last_s2 = 0xFFU;
 
 /* ---------------- I2C ---------------- */
@@ -127,7 +191,7 @@ static void chg_i2c_init(void)
     i2c.OwnAddr1    = 0x30U;
     i2c.AckEnable   = I2C_ACKEN;
     i2c.AddrMode    = I2C_ADDR_MODE_7BIT;
-    i2c.ClkSpeed    = 400000U;   /* SGM41512 / IMU / CW2217 都支持 400k */
+    i2c.ClkSpeed    = RD91_I2C1_SPEED;   /* 与 IMU 共用总线，保持同一速率 */
     I2C_Init(CHG_I2C, &i2c);
     I2C_Enable(CHG_I2C, ENABLE);
 }
@@ -299,6 +363,7 @@ bool charger_set_charge_current_ma(uint16_t ma, uint16_t *actual)
     if (actual != NULL) {
         *actual = k_ichg_ma[best_i];
     }
+    s_user_ichg_ma = k_ichg_ma[best_i];
     return true;
 }
 
@@ -335,6 +400,7 @@ bool charger_set_input_current_ma(uint16_t ma, uint16_t *actual)
     if (actual != NULL) {
         *actual = (uint16_t)(100U + 100U * code);
     }
+    s_user_iindpm_ma = (uint16_t)(100U + 100U * code);
     return true;
 }
 
@@ -464,12 +530,66 @@ static void apply_defaults(void)
     }
 }
 
-bool charger_init(void)
+static void charger_accept(uint8_t part)
+{
+    s_present = true;
+    s_status.part = part;
+    apply_defaults();
+    if (s_user_iindpm_ma != 0U) {
+        (void)charger_set_input_current_ma(s_user_iindpm_ma, NULL);
+    }
+    if (s_user_ichg_ma != 0U) {
+        (void)charger_set_charge_current_ma(s_user_ichg_ma, NULL);
+    }
+    if (s_user_hiz >= 0) {
+        (void)charger_set_hiz(s_user_hiz != 0);
+    }
+    if (s_user_chg_en == 0) {
+        (void)charger_set_charge_enable(false);
+    }
+
+    s_last_s1 = 0xFFU;
+    s_last_s2 = 0xFFU;
+    s_state = CHARGER_STATE_UNKNOWN;
+    s_fail_count = 0U;
+}
+
+static bool charger_recover_quiet(void)
 {
     uint8_t part = 0U;
+
+    chg_bus_recover();
+    chg_i2c_init();
+
+    if (!charger_read_reg(CHG_REG_PART, &part)) {
+        return false;
+    }
+
+    charger_accept(part);
+    printf("[chg] I2C recovered, part=0x%02X\r\n", (unsigned)part);
+    return true;
+}
+
+/* 充电器没插时只做一次普通读，不复位共享总线（会打断 IMU 采样） */
+static bool charger_probe_quiet(void)
+{
+    uint8_t part = 0U;
+
+    if (!charger_read_reg(CHG_REG_PART, &part)) {
+        return false;
+    }
+
+    charger_accept(part);
+    printf("[chg] found, part=0x%02X\r\n", (unsigned)part);
+    return true;
+}
+
+bool charger_init(void)
+{    uint8_t part = 0U;
     charger_status_t st;
 
     s_present = false;
+    charger_int_init();
     chg_bus_recover();
     chg_i2c_init();
 
@@ -561,20 +681,47 @@ void charger_poll(void)
     uint32_t now;
     charger_status_t st;
     charger_state_t state;
+    bool int_fired;
+
+    now = tick_ms();
 
     if (!s_present) {
+        if ((int32_t)(now - s_recover_ms) >= 0) {
+            s_recover_ms = now + 2000U;
+            (void)charger_probe_quiet();
+        }
         return;
     }
 
-    now = tick_ms();
-    if ((uint32_t)(now - s_last_poll) < 500U) {
+    int_fired = false;
+    if (s_int_pending &&
+        (uint32_t)(now - s_int_last_ms) >= CHG_INT_DEBOUNCE_MS) {
+        s_int_pending = false;
+        s_int_count++;
+        int_fired = true;
+        printf("[chg] INT count=%lu edges=%lu level=%d\r\n",
+               (unsigned long)s_int_count, (unsigned long)s_int_edges,
+               charger_int_asserted() ? 1 : 0);
+    }
+
+    if (!int_fired && (uint32_t)(now - s_last_poll) < 500U) {
         return;
     }
     s_last_poll = now;
 
     if (!read_status(&st)) {
+        s_fail_count++;
+        if (s_fail_count >= 3U) {
+            s_fail_count = 0U;
+            printf("[chg] I2C lost, recovering\r\n");
+            if (!charger_recover_quiet()) {
+                s_present = false;
+                s_recover_ms = now + 2000U;
+            }
+        }
         return;
     }
+    s_fail_count = 0U;
 
     state = decode_state(st.status1, st.fault);
     if (st.status1 != s_last_s1 || st.fault != s_last_s2 || state != s_state) {
@@ -589,6 +736,58 @@ void charger_poll(void)
 charger_state_t charger_state(void)
 {
     return s_state;
+}
+
+bool charger_set_charge_enable(bool on)
+{
+    uint8_t v;
+
+    if (!charger_read_reg(CHG_REG_CTRL1, &v)) {
+        return false;
+    }
+    if (on) {
+        v |= 0x10U;             /* CHG_CONFIG */
+    } else {
+        v &= (uint8_t)~0x10U;
+    }
+    if (!charger_write_reg(CHG_REG_CTRL1, v)) {
+        return false;
+    }
+    s_user_chg_en = on ? 1 : 0;
+    return true;
+}
+
+bool charger_set_hiz(bool on)
+{
+    uint8_t v;
+
+    if (!charger_read_reg(CHG_REG_INPUT, &v)) {
+        return false;
+    }
+    if (on) {
+        v |= 0x80U;             /* EN_HIZ */
+    } else {
+        v &= (uint8_t)~0x80U;
+    }
+    if (!charger_write_reg(CHG_REG_INPUT, v)) {
+        return false;
+    }
+    s_user_hiz = on ? 1 : 0;
+    return true;
+}
+
+void charger_dump_all(void)
+{
+    uint8_t i;
+    uint8_t v;
+
+    printf("[chg] all:");
+    for (i = 0U; i <= CHG_REG_PART; i++) {
+        v = 0xFFU;
+        (void)charger_read_reg(i, &v);
+        printf(" %02X=%02X", (unsigned)i, (unsigned)v);
+    }
+    printf("\r\n");
 }
 
 bool charger_is_charging(void)

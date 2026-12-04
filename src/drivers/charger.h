@@ -51,6 +51,19 @@ bool charger_is_present(void);
 /* 最近一次状态快照 */
 void charger_get_status(charger_status_t *st);
 
+/* SGM41512 INT：PC11，开漏低有效，EXTI11 下降沿 */
+bool charger_int_asserted(void);       /* true = 当前为低（有中断） */
+uint32_t charger_int_count(void);      /* 消抖后的事件数 */
+uint32_t charger_int_edges(void);      /* 原始下降沿数（诊断） */
+void charger_int_irq_handler(void);    /* EXTI4_15 共享分发调用 */
+
+/* 充电开关：REG01 bit4 CHG_CONFIG */
+bool charger_set_charge_enable(bool on);
+/* 输入 HIZ：REG00 bit7 EN_HIZ */
+bool charger_set_hiz(bool on);
+/* 打印 REG00..0B */
+void charger_dump_all(void);
+
 /* 直接读写寄存器（0x00~0x10） */
 bool charger_read_reg(uint8_t reg, uint8_t *val);
 bool charger_write_reg(uint8_t reg, uint8_t val);

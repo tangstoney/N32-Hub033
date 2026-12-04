@@ -14,6 +14,7 @@
 #include "voice.h"
 #include "seg_lcd.h"
 #include "imu.h"
+#include "imu_app.h"
 #include "tick.h"
 #include "alarm.h"
 #include "charger.h"
@@ -61,12 +62,23 @@ void console_help(void)
     printf(" lcd num <chip> <digit>\r\n");
     printf(" lcd test          - segment self-test\r\n");
     printf(" blk <on|off>      - backlight\r\n");
-    printf(" imu               - probe IMU (not found if absent)\r\n");
+    printf(" imu               - probe IMU, print config result\r\n");
+    printf(" imu read          - read one 6-axis sample\r\n");
+    printf(" imu cap [sec]     - 5s capture (non-blocking), per-second stats\r\n");
+    printf(" imu sim           - simulate one impact event (intrusion test)\r\n");
+    printf(" imu algo          - shock detector state / last |a|\r\n");
+    printf(" imu raw [sec]     - stream CSV t_ms,ax,ay,az,|a| (100Hz)\r\n");
+    printf(" imu dump          - read back CTRL/CAL registers\r\n");
+    printf(" imu int           - motion(PB13) level/count + AnyMotion status\r\n");
     printf(" alarm             - show alarm state\r\n");
-    printf(" alarm on|off      - arm / disarm\r\n");
+    printf(" alarm on|off      - arm / disarm (same as arm on|off)\r\n");
     printf(" alarm smoke on|off - simulate smoke input\r\n");
     printf(" alarm panic on|off - simulate remote panic\r\n");
     printf(" chg               - charger status + key regs\r\n");
+    printf(" chg int           - SGM41512 INT on PC11 (low=asserted)\r\n");
+    printf(" chg off|on        - disable/enable charging (REG01 bit4)\r\n");
+    printf(" chg hiz <0|1>     - input HIZ (REG00 bit7)\r\n");
+    printf(" chg all           - dump REG00..0B\r\n");
     printf(" chg init          - re-init/config SGM41512\r\n");
     printf(" chg reg <hex>     - read one register\r\n");
     printf(" chg scan          - scan I2C1 bus\r\n");
@@ -88,6 +100,7 @@ void console_help(void)
     printf(" impact             - simulate IMU impact\r\n");
     printf(" pair               - open pairing window\r\n");
     printf(" ble               - BLE adv/conn state\r\n");
+    printf(" ble max <m> <s>   - runtime role split (m+s<=6)\r\n");
     printf(" dp                - dump all DP values\r\n");
     printf(" dp set <name> <v> - simulate a DP value\r\n");
 
@@ -293,6 +306,37 @@ static void cmd_charger(char *a1, char *a2, char *a3)
         return;
     }
 
+    if (strcmp(a1, "int") == 0) {
+        printf("chg: INT asserted=%d count=%lu edges=%lu (PC11, low=asserted)\r\n",
+               charger_int_asserted() ? 1 : 0,
+               (unsigned long)charger_int_count(),
+               (unsigned long)charger_int_edges());
+        return;
+    }
+
+    if (strcmp(a1, "off") == 0) {
+        printf("chg: charging off %s\r\n", charger_set_charge_enable(false) ? "ok" : "failed");
+        return;
+    }
+
+    if (strcmp(a1, "on") == 0) {
+        printf("chg: charging on %s\r\n", charger_set_charge_enable(true) ? "ok" : "failed");
+        return;
+    }
+
+    if (strcmp(a1, "hiz") == 0) {
+        bool on = (arg_int(a2, 0) != 0);
+
+        printf("chg: HIZ %s %s\r\n", on ? "on" : "off",
+               charger_set_hiz(on) ? "ok" : "failed");
+        return;
+    }
+
+    if (strcmp(a1, "all") == 0) {
+        charger_dump_all();
+        return;
+    }
+
     if (strcmp(a1, "init") == 0) {
         printf("chg: init %s\r\n", charger_init() ? "ok" : "failed (no ACK)");
         return;
@@ -387,14 +431,30 @@ static void cmd_dp(char *a1, char *a2, char *a3)
     }
 }
 
-static void cmd_ble(void)
+static void cmd_ble(char *a1, char *a2, char *a3)
 {
-    printf("ble: adv_mode=%d slave=%d master=%d mtu=%d link_state=%d target=%d\r\n",
-           ble_app_adv_mode(), ble_app_slave_num(), ble_app_master_num(),
-           ble_app_mtu(), ble_app_link_state(), ble_app_link_target());
-    printf("ble: fob=%d smoke=%d rssi=%d dist=%um near=%u\r\n",
-           fob_central_ready(FOB_KIND_FOB) ? 1 : 0,
-           fob_central_ready(FOB_KIND_SMOKE) ? 1 : 0,
+    int phone;
+    int fob;
+    int smoke;
+
+    if (a1 != NULL && strcmp(a1, "max") == 0) {
+        int m = arg_int(a2, 0);
+        int s = arg_int(a3, 0);
+
+        if (!ble_app_set_role_max((uint8_t)m, (uint8_t)s)) {
+            printf("ble: max requires master>=1, slave>=1, master+slave<=6\r\n");
+        }
+        return;
+    }
+
+    phone = ble_app_slave_num();
+    fob = ble_app_fob_count();
+    smoke = ble_app_smoke_count();
+    printf("ble: adv=%d phone=%d fob=%d smoke=%d total=%d (slave=%d/%d master=%d/%d) mtu=%d state=%d\r\n",
+           ble_app_adv_mode(), phone, fob, smoke, phone + fob + smoke,
+           phone, ble_app_max_slave(), ble_app_master_num(), ble_app_max_master(),
+           ble_app_mtu(), ble_app_link_state());
+    printf("ble: rssi=%d dist=%um near=%u\r\n",
            (int)rd91_dp_rssi(), (unsigned)rd91_dp_distance_m(),
            (unsigned)rd91_dp_near_cnt());
 }
@@ -572,19 +632,63 @@ void console_poll(void)
                     printf("blk: %s\r\n", argv[1] ? argv[1] : "on");
                 } else if (strcmp(cmd, "imu") == 0) {
                     uint8_t addr = 0U;
-                    if (imu_probe(&addr)) {
-                        printf("imu: found at 0x%02X, WHO_AM_I=0x05\r\n", addr);
-                    } else {
+                    if (!imu_probe(&addr)) {
                         printf("imu: not found (module absent or PA0/PA1 not wired)\r\n");
+                    } else if (argv[1] != NULL && strcmp(argv[1], "cap") == 0) {
+                        uint16_t sec = (argv[2] != NULL) ? (uint16_t)atoi(argv[2]) : 5U;
+                        if (imu_capture_start(sec)) {
+                            printf("imu: capture started (%us), keep console free\r\n",
+                                   (unsigned)sec);
+                        } else {
+                            printf("imu: capture start failed\r\n");
+                        }
+                    } else if (argv[1] != NULL && strcmp(argv[1], "sim") == 0) {
+                        imu_app_simulate_impact();
+                        printf("imu: impact event simulated\r\n");
+                    } else if (argv[1] != NULL && strcmp(argv[1], "algo") == 0) {
+                        imu_app_status();
+                    } else if (argv[1] != NULL && strcmp(argv[1], "raw") == 0) {
+                        uint16_t sec = (argv[2] != NULL) ? (uint16_t)atoi(argv[2]) : 10U;
+                        if (imu_capture_start_raw(sec)) {
+                            printf("imu: raw started (%us), CSV: t_ms,ax,ay,az,|a|\r\n",
+                                   (unsigned)sec);
+                        } else {
+                            printf("imu: raw start failed\r\n");
+                        }
+                    } else if (argv[1] != NULL && strcmp(argv[1], "dump") == 0) {
+                        imu_dump_regs();
+                    } else if (argv[1] != NULL && strcmp(argv[1], "int") == 0) {
+                        printf("imu: motion(PB13) level=%d count=%lu, "
+                               "drdy(PB12) level=%d count=%lu, anym=%d\r\n",
+                               imu_motion_level() ? 1 : 0,
+                               (unsigned long)imu_motion_count(),
+                               imu_drdy_level() ? 1 : 0,
+                               (unsigned long)imu_drdy_count(),
+                               imu_any_motion_status() ? 1 : 0);
+                    } else if (argv[1] != NULL && strcmp(argv[1], "read") == 0) {
+                        imu_sample_t s;
+                        if (imu_read(&s)) {
+                            printf("imu: ax=%d ay=%d az=%d mg=%ld/%ld/%ld gx=%d gy=%d gz=%d\r\n",
+                                   (int)s.ax, (int)s.ay, (int)s.az,
+                                   (long)imu_raw_to_mg(s.ax),
+                                   (long)imu_raw_to_mg(s.ay),
+                                   (long)imu_raw_to_mg(s.az),
+                                   (int)s.gx, (int)s.gy, (int)s.gz);
+                        } else {
+                            printf("imu: read failed\r\n");
+                        }
+                    } else {
+                        printf("imu: found at 0x%02X, WHO_AM_I=0x05, cfg=%s\r\n",
+                               addr, imu_configured() ? "ok" : "fail");
                     }
-                } else if (strcmp(cmd, "alarm") == 0) {
+                } else if (strcmp(cmd, "alarm") == 0 || strcmp(cmd, "arm") == 0) {
                     cmd_alarm(argv[1], argv[2]);
                 } else if (strcmp(cmd, "chg") == 0) {
                     cmd_charger(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "apr") == 0) {
                     cmd_apr(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "ble") == 0) {
-                    cmd_ble();
+                    cmd_ble(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "dp") == 0) {
                     cmd_dp(argv[1], argv[2], argv[3]);
                 } else if (strcmp(cmd, "fob") == 0) {
